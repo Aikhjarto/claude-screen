@@ -1,0 +1,44 @@
+#!/bin/bash
+# claude-screen: start Claude Code sessions in a detached screen at boot (systemd claude-screen@NAME).
+#   claude-screen check NAME   exit 1 if screen SCREEN of the configured user already runs (ExecCondition)
+#   claude-screen start NAME   run "claude --resume SESSION" in screen SCREEN as USER in DIR (ExecStart, stays in foreground)
+#   claude-screen set NAME     write the session id of the claude now running in screen SCREEN into the config
+# Config /etc/claude-screen/NAME.conf: USER=, DIR=, SESSION=, SCREEN= (one per line).
+# SCREEN is the screen session name (screen -r SCREEN); default NAME.
+set -eu
+CONFDIR=/etc/claude-screen
+cmd=${1:-} name=${2:-}
+[[ $name =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "usage: $0 check|start|set NAME" >&2; exit 2; }
+conf=$CONFDIR/$name.conf
+[ -r "$conf" ] || { echo "$conf missing" >&2; exit 2; }
+USER_= DIR= SESSION= SCREEN=
+while IFS='=' read -r k v; do
+	case $k in USER) USER_=$v ;; DIR) DIR=$v ;; SESSION) SESSION=$v ;; SCREEN) SCREEN=$v ;; esac
+done < "$conf"
+[ -n "$USER_" ] && [ -n "$DIR" ] || { echo "$conf: USER and DIR required" >&2; exit 2; }
+SCREEN=${SCREEN:-$name}
+[[ $SCREEN =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "$conf: bad SCREEN name" >&2; exit 2; }
+
+running() { runuser -l "$USER_" -c "screen -ls" 2>/dev/null | grep -qE "^[[:space:]]+[0-9]+\.$SCREEN[[:space:]]"; }
+
+case $cmd in
+check)
+	if running; then echo "screen $SCREEN of $USER_ already runs, not starting"; exit 1; fi ;;
+start)
+	[[ $SESSION =~ ^[0-9a-f-]{36}$ ]] || { echo "$conf: SESSION is not a session id" >&2; exit 2; }
+	inner="claude --resume $SESSION; echo; echo 'claude exited; this shell keeps screen $SCREEN open'; exec bash"
+	exec runuser -l "$USER_" -c "cd $(printf %q "$DIR") && exec screen -DmS $(printf %q "$SCREEN") bash -lc $(printf %q "$inner")" ;;
+set)
+	home=$(getent passwd "$USER_" | cut -d: -f6)
+	sid=
+	for pid in $(pgrep -u "$USER_" -x claude); do
+		sty=$(tr '\0' '\n' < /proc/$pid/environ 2>/dev/null | sed -n 's/^STY=//p')
+		[ "${sty#*.}" = "$SCREEN" ] || continue
+		sid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sessionId"])' "$home/.claude/sessions/$pid.json")
+	done
+	[ -n "$sid" ] || { echo "no claude running in screen $SCREEN of $USER_" >&2; exit 1; }
+	cp -p "$conf" "$conf.bak"
+	if grep -q '^SESSION=' "$conf"; then sed -i "s/^SESSION=.*/SESSION=$sid/" "$conf"; else echo "SESSION=$sid" >> "$conf"; fi
+	echo "$name: SESSION=$sid" ;;
+*) echo "usage: $0 check|start|set NAME" >&2; exit 2 ;;
+esac

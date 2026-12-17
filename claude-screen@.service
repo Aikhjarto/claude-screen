@@ -1,0 +1,16 @@
+[Unit]
+Description=Claude Code session %i in screen (config /etc/claude-screen/%i.conf)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecCondition=/usr/local/sbin/claude-screen check %i
+ExecStart=/usr/local/sbin/claude-screen start %i
+# SIGTERM to runuser -> screen -> SIGHUP to claude; the conversation is saved on disk anyway
+KillMode=mixed
+TimeoutStopSec=30
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
